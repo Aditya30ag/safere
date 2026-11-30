@@ -1452,17 +1452,48 @@ final class MultiAnchorCompiler {
       return null;
     }
 
+    List<Regexp> elements = re.subs;
+    Deque<List<Regexp>> outerTails = null;
     int idx = 0;
-    while (idx < re.nsub() && isLeadingZeroWidth(re.subs.get(idx))) {
-      idx++;
-    }
-    if (idx >= re.nsub() - 1) {
-      return null;
-    }
-
-    Regexp first = unwrapCaptures(re.subs.get(idx));
-    if (first == null) {
-      return null;
+    boolean hasLeadingAssertions = false;
+    boolean splicedGroup = false;
+    Regexp first;
+    while (true) {
+      while (idx < elements.size() && isLeadingZeroWidth(elements.get(idx))) {
+        idx++;
+      }
+      hasLeadingAssertions |= idx > 0;
+      if (idx >= elements.size() - 1 && (outerTails == null || outerTails.isEmpty())) {
+        return null;
+      }
+      if (idx == elements.size()) {
+        // This group contained only leading assertions. Continue in the enclosing sequence.
+        elements = outerTails.removeFirst();
+        idx = 0;
+        continue;
+      }
+      first = unwrapCaptures(elements.get(idx));
+      if (first == null) {
+        return null;
+      }
+      if (first.op != RegexpOp.CONCAT || first.nsub() == 0) {
+        break;
+      }
+      // Descend through a group such as `(.*foo)bar`. Group boundaries do not affect the
+      // candidate start. Keep outer suffixes as slices so each element is copied at most
+      // once when assembling the tail. The exact engine still resolves the captures.
+      if (idx + 1 < elements.size()) {
+        if (outerTails == null) {
+          outerTails = new ArrayDeque<>();
+        }
+        outerTails.addFirst(elements.subList(idx + 1, elements.size()));
+      }
+      if (WorkCounterConfig.ENABLED) {
+        WorkCounter.record();
+      }
+      elements = first.subs;
+      idx = 0;
+      splicedGroup = true;
     }
 
     int minRepetition;
@@ -1534,8 +1565,23 @@ final class MultiAnchorCompiler {
     if (lineAnchored && (!wideLeadingClass || !isWholeLineLeadingClass(leadingClass))) {
       return null;
     }
+    // Splicing a group is only measured for wide classes, where it adds the line-start walk.
+    // Narrow classes keep their existing start and reject plans.
+    if (splicedGroup && !wideLeadingClass) {
+      return null;
+    }
 
-    List<Regexp> tailSubs = re.subs.subList(idx + 1, re.nsub());
+    List<Regexp> tailSubs = elements.subList(idx + 1, elements.size());
+    if (outerTails != null && !outerTails.isEmpty()) {
+      List<Regexp> joinedTail = new ArrayList<>(tailSubs);
+      for (List<Regexp> outerTail : outerTails) {
+        joinedTail.addAll(outerTail);
+      }
+      if (WorkCounterConfig.ENABLED) {
+        WorkCounter.record(joinedTail.size());
+      }
+      tailSubs = joinedTail;
+    }
     Regexp tail = tailSubs.size() == 1 ? tailSubs.getFirst() : Regexp.concat(tailSubs, 0);
 
     MultiAnchorDescriptor.StartPlan inner = extractStartPlan(tail, false);
@@ -1566,7 +1612,7 @@ final class MultiAnchorCompiler {
     }
 
     return new MultiAnchorDescriptor.StartPlan.LeadingExpansion(
-        leadingClass, minRepetition, maxRepetition, idx > 0, lineAnchored, inner);
+        leadingClass, minRepetition, maxRepetition, hasLeadingAssertions, lineAnchored, inner);
   }
 
   static PrefixResult extractPrefix(Regexp re) {
