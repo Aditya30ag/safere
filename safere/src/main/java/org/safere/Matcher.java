@@ -1650,21 +1650,8 @@ public final class Matcher implements MatchResult {
       } else {
         searchFrom++;
       }
-    } else if (parentPattern.hasInternalGraphemeClusterBoundary()
-        && searchFrom < regionEnd
-        && endedAfterCrLf(searchFrom)) {
-      searchFrom++;
     }
     return true;
-  }
-
-  private boolean endedAfterCrLf(int pos) {
-    int visibleStart = transparentBounds ? 0 : regionStart;
-    if (pos < visibleStart + 2) {
-      return false;
-    }
-    InputScanner scanner = activeScanner();
-    return scanner.asciiAt(pos - 2) == '\r' && scanner.asciiAt(pos - 1) == '\n';
   }
 
   private GraphemeSupport.Context graphemeContext(InputScanner scanner) {
@@ -5290,14 +5277,8 @@ public final class Matcher implements MatchResult {
     return start;
   }
 
-  private int nextSplitSearchPosition(int start, int end) {
-    if (start == end
-        || (parentPattern.hasInternalGraphemeClusterBoundary()
-            && end < text.length()
-            && endedAfterCrLf(end))) {
-      return end + 1;
-    }
-    return end;
+  private static int nextSplitSearchPosition(int start, int end) {
+    return start == end ? end + 1 : end;
   }
 
   static final int SPLIT_STREAM_CHARACTERISTICS = Spliterator.ORDERED | Spliterator.NONNULL;
