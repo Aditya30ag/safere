@@ -17,7 +17,6 @@ import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Deque;
 import java.util.EnumSet;
-import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -142,7 +141,6 @@ public final class Pattern implements Serializable {
   private final transient String anchoredPrefix;
   private final transient byte[] anchoredPrefixUtf8;
   private final transient boolean startsWithGraphemeClusterBoundary;
-  private final transient boolean hasInternalGraphemeClusterBoundary;
   private final transient CharClassScanInfo charClassPrefix;
   private final transient CharClassScanInfo anchoredCharClassPrefix;
   private final transient Utf8StartAccelerator utf8StartAccelerator;
@@ -316,7 +314,6 @@ public final class Pattern implements Serializable {
       AstAnalysis astAnalysis,
       MatchDescriptor matchDescriptor,
       boolean startsWithGraphemeClusterBoundary,
-      boolean hasInternalGraphemeClusterBoundary,
       MultiAnchorDescriptor multiAnchor,
       EnginePathOptions enginePathOptions) {
     this.patternId = nextPatternId();
@@ -361,7 +358,6 @@ public final class Pattern implements Serializable {
             ? null
             : StringLiteralSearch.Plan.compile(literalMatch);
     this.startsWithGraphemeClusterBoundary = startsWithGraphemeClusterBoundary;
-    this.hasInternalGraphemeClusterBoundary = hasInternalGraphemeClusterBoundary;
     this.charClassPrefix = this.multiAnchor.charClassPrefix();
     this.anchoredCharClassPrefix = this.multiAnchor.anchoredCharClassPrefix();
     this.utf8StartAccelerator =
@@ -568,8 +564,6 @@ public final class Pattern implements Serializable {
     MatchDescriptor matchDescriptor = extractMatchDescriptor(metadataAst, astAnalysis, flags);
     boolean startsWithGcb =
         compiled.hasGraphemeSemantics() && startsWithGraphemeClusterBoundary(metadataAst);
-    boolean hasInternalGcb =
-        compiled.hasGraphemeSemantics() && hasInternalExplicitGraphemeBoundary(re);
     if (compiled.hasGraphemeSemantics()) {
       // Ordinary search and capture recovery reach these tables for grapheme programs in both
       // representations. Keep that initialization out of first execution, even when the other
@@ -586,7 +580,6 @@ public final class Pattern implements Serializable {
         astAnalysis,
         matchDescriptor,
         startsWithGcb,
-        hasInternalGcb,
         multiAnchor,
         enginePathOptions);
   }
@@ -2352,10 +2345,6 @@ public final class Pattern implements Serializable {
     return startsWithGraphemeClusterBoundary;
   }
 
-  boolean hasInternalGraphemeClusterBoundary() {
-    return hasInternalGraphemeClusterBoundary;
-  }
-
   /** Returns the parsed AST. */
   Regexp ast() {
     return ast;
@@ -2654,176 +2643,6 @@ public final class Pattern implements Serializable {
   private static boolean startsWithGraphemeClusterBoundary(Regexp re) {
     Regexp first = firstMeaningfulNode(re);
     return first != null && first.op == RegexpOp.GRAPHEME_CLUSTER_BOUNDARY;
-  }
-
-  private static boolean hasInternalExplicitGraphemeBoundary(Regexp re) {
-    return new GraphemeBoundaryContextWalker()
-        .walk(re, GraphemeBoundaryContext.noMatch())
-        .hasInternalExplicitBoundary();
-  }
-
-  private record GraphemeBoundaryContext(
-      boolean canMatchEmpty,
-      boolean canConsume,
-      boolean startsWithExplicitBoundary,
-      boolean endsWithExplicitBoundary,
-      boolean hasInternalExplicitBoundary) {
-    static GraphemeBoundaryContext noMatch() {
-      return new GraphemeBoundaryContext(false, false, false, false, false);
-    }
-
-    static GraphemeBoundaryContext empty() {
-      return new GraphemeBoundaryContext(true, false, false, false, false);
-    }
-
-    static GraphemeBoundaryContext consuming() {
-      return new GraphemeBoundaryContext(false, true, false, false, false);
-    }
-
-    static GraphemeBoundaryContext explicitBoundary() {
-      return new GraphemeBoundaryContext(true, false, true, true, false);
-    }
-  }
-
-  private static final class GraphemeBoundaryContextWalker extends Walker<GraphemeBoundaryContext> {
-
-    @Override
-    protected GraphemeBoundaryContext shortVisit(Regexp re, GraphemeBoundaryContext parentArg) {
-      return GraphemeBoundaryContext.noMatch();
-    }
-
-    @Override
-    protected GraphemeBoundaryContext copy(GraphemeBoundaryContext arg) {
-      return arg;
-    }
-
-    @Override
-    protected GraphemeBoundaryContext postVisit(
-        Regexp re,
-        GraphemeBoundaryContext parentArg,
-        GraphemeBoundaryContext preArg,
-        List<GraphemeBoundaryContext> childArgs) {
-      return switch (re.op) {
-        case NO_MATCH -> GraphemeBoundaryContext.noMatch();
-        case EMPTY_MATCH,
-            BEGIN_LINE,
-            END_LINE,
-            BEGIN_TEXT,
-            PREVIOUS_MATCH_END,
-            END_TEXT,
-            WORD_BOUNDARY,
-            NO_WORD_BOUNDARY,
-            HAVE_MATCH ->
-            GraphemeBoundaryContext.empty();
-        case LITERAL, LITERAL_STRING, ANY_CHAR, ANY_BYTE, CHAR_CLASS, GRAPHEME_CLUSTER ->
-            GraphemeBoundaryContext.consuming();
-        case GRAPHEME_CLUSTER_BOUNDARY -> GraphemeBoundaryContext.explicitBoundary();
-        case CONCAT -> concatBoundaryContext(childArgs);
-        case ALTERNATE -> alternateBoundaryContext(childArgs);
-        case STAR, QUEST -> optionalBoundaryContext(childArgs);
-        case PLUS, NON_CAPTURE, CAPTURE -> childBoundaryContext(childArgs);
-        case REPEAT -> repeatBoundaryContext(re, childArgs);
-      };
-    }
-
-    private static GraphemeBoundaryContext concatBoundaryContext(
-        List<GraphemeBoundaryContext> childArgs) {
-      boolean canMatchEmpty = true;
-      boolean canConsume = false;
-      boolean startsWithExplicitBoundary = false;
-      boolean canStillStartAtChild = true;
-      boolean hasInternalExplicitBoundary = false;
-      boolean hasConsumingPrefix = false;
-      boolean[] consumingSuffix = new boolean[childArgs.size()];
-      boolean hasConsumingSuffix = false;
-      for (int i = childArgs.size() - 1; i >= 0; i--) {
-        consumingSuffix[i] = hasConsumingSuffix;
-        hasConsumingSuffix |= childArgs.get(i).canConsume();
-      }
-      for (int i = 0; i < childArgs.size(); i++) {
-        GraphemeBoundaryContext child = childArgs.get(i);
-        canMatchEmpty &= child.canMatchEmpty();
-        canConsume |= child.canConsume();
-        if (canStillStartAtChild && child.startsWithExplicitBoundary()) {
-          startsWithExplicitBoundary = true;
-        }
-        canStillStartAtChild &= child.canMatchEmpty();
-        hasInternalExplicitBoundary |= child.hasInternalExplicitBoundary();
-        if ((child.startsWithExplicitBoundary() || child.endsWithExplicitBoundary())
-            && hasConsumingPrefix
-            && consumingSuffix[i]) {
-          hasInternalExplicitBoundary = true;
-        }
-        hasConsumingPrefix |= child.canConsume();
-      }
-
-      boolean endsWithExplicitBoundary = false;
-      boolean canStillEndAtChild = true;
-      for (int i = childArgs.size() - 1; i >= 0; i--) {
-        GraphemeBoundaryContext child = childArgs.get(i);
-        if (canStillEndAtChild && child.endsWithExplicitBoundary()) {
-          endsWithExplicitBoundary = true;
-        }
-        canStillEndAtChild &= child.canMatchEmpty();
-      }
-      return new GraphemeBoundaryContext(
-          canMatchEmpty,
-          canConsume,
-          startsWithExplicitBoundary,
-          endsWithExplicitBoundary,
-          hasInternalExplicitBoundary);
-    }
-
-    private static GraphemeBoundaryContext alternateBoundaryContext(
-        List<GraphemeBoundaryContext> childArgs) {
-      boolean canMatchEmpty = childArgs.isEmpty();
-      boolean canConsume = false;
-      boolean startsWithExplicitBoundary = false;
-      boolean endsWithExplicitBoundary = false;
-      boolean hasInternalExplicitBoundary = false;
-      for (GraphemeBoundaryContext child : childArgs) {
-        canMatchEmpty |= child.canMatchEmpty();
-        canConsume |= child.canConsume();
-        startsWithExplicitBoundary |= child.startsWithExplicitBoundary();
-        endsWithExplicitBoundary |= child.endsWithExplicitBoundary();
-        hasInternalExplicitBoundary |= child.hasInternalExplicitBoundary();
-      }
-      return new GraphemeBoundaryContext(
-          canMatchEmpty,
-          canConsume,
-          startsWithExplicitBoundary,
-          endsWithExplicitBoundary,
-          hasInternalExplicitBoundary);
-    }
-
-    private static GraphemeBoundaryContext optionalBoundaryContext(
-        List<GraphemeBoundaryContext> childArgs) {
-      GraphemeBoundaryContext child = childBoundaryContext(childArgs);
-      return new GraphemeBoundaryContext(
-          true,
-          child.canConsume(),
-          child.startsWithExplicitBoundary(),
-          child.endsWithExplicitBoundary(),
-          child.hasInternalExplicitBoundary());
-    }
-
-    private static GraphemeBoundaryContext repeatBoundaryContext(
-        Regexp re, List<GraphemeBoundaryContext> childArgs) {
-      GraphemeBoundaryContext child = childBoundaryContext(childArgs);
-      boolean canMatchEmpty = re.min == 0 || child.canMatchEmpty();
-      boolean canConsume = re.max != 0 && child.canConsume();
-      return new GraphemeBoundaryContext(
-          canMatchEmpty,
-          canConsume,
-          child.startsWithExplicitBoundary(),
-          child.endsWithExplicitBoundary(),
-          child.hasInternalExplicitBoundary());
-    }
-
-    private static GraphemeBoundaryContext childBoundaryContext(
-        List<GraphemeBoundaryContext> childArgs) {
-      return childArgs.isEmpty() ? GraphemeBoundaryContext.noMatch() : childArgs.getFirst();
-    }
   }
 
   /**
