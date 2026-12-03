@@ -101,6 +101,53 @@ class EnginePathEquivalenceTest {
   }
 
   @Test
+  @DisplayName("grapheme NFA agrees with default prefilter on surrogate pairs")
+  void graphemeNfaAgreesWithDefaultPrefilterOnSurrogatePairs() {
+    EnginePathOptions nfaOnly =
+        EnginePathOptions.builder()
+            .literalFastPaths(false)
+            .charClassMatchFastPaths(false)
+            .charClassReplacementFastPath(false)
+            .keywordAlternationFastPath(false)
+            .startAcceleration(false)
+            .shiftDfa(false)
+            .onePass(false)
+            .dfa(false)
+            .reverseDfa(false)
+            .startRegister(false)
+            .bitState(false)
+            .lazyCaptureExtraction(false)
+            .build();
+    for (String regex :
+        List.of(
+            "\\X?[\\uDC00]",
+            "\\X?[\\uDC00]|foo",
+            "foo|\\X?[\\uDC00]",
+            "[\\uDC00]\\X?",
+            "\\X?\\p{Cs}",
+            "(?:\\Xz)|(?:\\p{Cs})",
+            ".z|\\X\\X",
+            "\\X\\X|[\\D&&a]",
+            "\\X\\X|[\\uDC00]{0}z",
+            "\\X?\\uDC00z",
+            "\\uDC00z\\X?",
+            "\\X?(\\uDC00z|a)",
+            "(\\uDC00z|a)\\X?")) {
+      for (String input :
+          List.of(
+              "\uD800\uDC00",
+              "\uD800\uDC00z",
+              "\uD83C\uDDFA\uD83C\uDDF8",
+              "a\uD800\uDC00",
+              "\uD800\uDC00\uDC00",
+              "\uD83D\uDC4D\uD83D",
+              "zzzz")) {
+        assertEquivalent(regex, input, nfaOnly);
+      }
+    }
+  }
+
+  @Test
   @DisplayName("DFA sandwich reports ambiguous reverse starts")
   void dfaSandwichReportsAmbiguousReverseStarts() {
     String regex = "(?:\\B{1}|a).";
