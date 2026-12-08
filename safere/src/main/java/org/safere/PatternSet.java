@@ -133,11 +133,14 @@ public final class PatternSet {
   /**
    * Returns the match flags of the pattern at the given index.
    *
-   * <p>Like {@link Pattern#flags()}, the result includes implied flags: {@link
-   * Pattern#UNICODE_CHARACTER_CLASS} implies {@link Pattern#UNICODE_CASE}.
+   * <p>The result is the flags passed to {@link Builder#add(String, int)} (zero for {@link
+   * Builder#add(String)}) plus any implied flags: like {@link Pattern#flags()}, {@link
+   * Pattern#UNICODE_CHARACTER_CLASS} implies {@link Pattern#UNICODE_CASE}. Inline modifiers in the
+   * pattern affect matching but do not change the returned mask. For example, a pattern added as
+   * {@code add("(?i)error")} reports zero flags and still matches {@code "ERROR"}.
    *
    * @param index the pattern index (as returned by {@link Builder#add})
-   * @return the match flags the pattern was added with
+   * @return the flags the pattern was added with, plus implied flags
    * @throws IndexOutOfBoundsException if index is out of range
    */
   public int flags(int index) {
@@ -340,10 +343,10 @@ public final class PatternSet {
      * @throws IllegalStateException if {@link #compile()} has already been called
      */
     public int add(String pattern, int flags) {
-      requireNonNull(pattern, "pattern");
       if (compiled) {
         throw new IllegalStateException("Cannot add patterns after compile()");
       }
+      requireNonNull(pattern, "pattern");
       Pattern.validateFlags(flags);
       int effectiveFlags = Pattern.effectiveFlags(flags);
       // Validate the pattern by parsing it.

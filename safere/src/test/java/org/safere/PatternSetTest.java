@@ -64,6 +64,16 @@ class PatternSetTest {
     }
 
     @Test
+    void addNullAfterCompileThrowsIllegalState() {
+      PatternSet.Builder b = new PatternSet.Builder(PatternSet.Anchor.UNANCHORED);
+      b.add("foo");
+      b.compile();
+      assertThatThrownBy(() -> b.add(null)).isInstanceOf(IllegalStateException.class);
+      assertThatThrownBy(() -> b.add(null, Pattern.CASE_INSENSITIVE))
+          .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
     void compileWithNoPatternsThrows() {
       PatternSet.Builder b = new PatternSet.Builder(PatternSet.Anchor.UNANCHORED);
       assertThatThrownBy(b::compile)
@@ -470,6 +480,16 @@ class PatternSetTest {
       assertThat(set.flags(1)).isEqualTo(Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
       assertThat(set.flags(2)).isEqualTo(Pattern.UNICODE_CHARACTER_CLASS | Pattern.UNICODE_CASE);
       assertThatThrownBy(() -> set.flags(3)).isInstanceOf(IndexOutOfBoundsException.class);
+    }
+
+    @Test
+    void flagsExcludeInlineModifiers() {
+      PatternSet.Builder b = new PatternSet.Builder(PatternSet.Anchor.UNANCHORED);
+      b.add("(?i)error");
+      PatternSet set = b.compile();
+
+      assertThat(set.flags(0)).isZero();
+      assertThat(set.match("ERROR")).containsExactly(0);
     }
 
     @Test
