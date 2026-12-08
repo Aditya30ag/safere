@@ -795,6 +795,10 @@ sealed interface Utf8StartAccelerator {
     }
 
     int findCandidate(Utf8InputScanner scanner, int fromIndex) {
+      return findCandidate(scanner, fromIndex, false);
+    }
+
+    private int findCandidate(Utf8InputScanner scanner, int fromIndex, boolean exactOnDecline) {
       int window = scanner.length() - fromIndex;
       VectorScanProvider provider = VectorScanProviders.providerFor(ScanKind.TEDDY, window);
       if (provider == null) {
@@ -804,24 +808,12 @@ sealed interface Utf8StartAccelerator {
       int idx =
           provider.indexOfTeddy(
               scanner.bytes(), scanner.offset(), scanner.length(), model, fromIndex);
-      if (idx != VectorScanProvider.UNSUPPORTED) {
+      if (VectorScanProvider.isResolved(idx)) {
         ScanAudit.record(ScanKind.TEDDY, ScanDirection.FORWARD, window, ScanPath.VECTOR);
         return idx;
       }
-      ScanAudit.record(ScanKind.TEDDY, ScanDirection.FORWARD, window, ScanPath.SCALAR);
-      int len = scanner.length();
-      int minLen = model.minLength();
-      byte[] bytes = scanner.bytes();
-      int offset = scanner.offset();
-      for (int i = fromIndex; i <= len - minLen; i++) {
-        for (String lit : model.literals()) {
-          if (i + lit.length() <= len
-              && Ascii.regionMatches(bytes, offset + i, lit, lit.length())) {
-            return i;
-          }
-        }
-      }
-      return -1;
+      ScanAudit.record(ScanKind.TEDDY, ScanDirection.FORWARD, window, ScanPath.DECLINED);
+      return model.findAfterDecline(scanner, fromIndex, idx, exactOnDecline);
     }
   }
 
@@ -992,6 +984,16 @@ sealed interface Utf8StartAccelerator {
         // this search subsumes it (see Pattern.startSubsumesFindReject).
         return scanner.indexOfInTail(lit.prefixUtf8(), lit.prefixUtf8Failure(), searchPos);
       }
+      if (minRepetition > 0) {
+        // A resume position is only a lower bound. Repeatedly rejecting it for too few leading
+        // characters would restart the inner scan without giving the DFA a chance to take over.
+        if (inner instanceof Teddy teddy) {
+          return teddy.findCandidate(scanner, searchPos, true);
+        }
+        if (inner instanceof MultiLiteral multiLiteral) {
+          return multiLiteral.findCandidate(scanner, searchPos, true);
+        }
+      }
       return Utf8StartAccelerator.findNextCandidate(inner, scanner, searchPos);
     }
 
@@ -1122,6 +1124,10 @@ sealed interface Utf8StartAccelerator {
     }
 
     int findCandidate(Utf8InputScanner scanner, int fromIndex) {
+      return findCandidate(scanner, fromIndex, false);
+    }
+
+    private int findCandidate(Utf8InputScanner scanner, int fromIndex, boolean exactOnDecline) {
       int window = scanner.length() - fromIndex;
       VectorScanProvider provider = VectorScanProviders.providerFor(ScanKind.MULTI_LITERAL, window);
       if (provider != null) {
@@ -1137,12 +1143,14 @@ sealed interface Utf8StartAccelerator {
                 info.minLength(),
                 teddyModel,
                 fromIndex);
-        if (idx != VectorScanProvider.UNSUPPORTED) {
+        if (VectorScanProvider.isResolved(idx)) {
           ScanAudit.record(ScanKind.MULTI_LITERAL, ScanDirection.FORWARD, window, ScanPath.VECTOR);
           return idx;
         }
         ScanAudit.record(ScanKind.MULTI_LITERAL, ScanDirection.FORWARD, window, ScanPath.DECLINED);
-        return fromIndex;
+        return teddyModel != null
+            ? teddyModel.findAfterDecline(scanner, fromIndex, idx, exactOnDecline)
+            : fromIndex;
       }
       ScanAudit.record(ScanKind.MULTI_LITERAL, ScanDirection.FORWARD, window, ScanPath.SCALAR);
       return findScalar(scanner, fromIndex);
