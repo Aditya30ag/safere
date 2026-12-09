@@ -125,7 +125,7 @@ public final class Pattern implements Serializable {
 
   private transient volatile Prog flatDfaProg;
 
-  /** Whether the forward DFA supports {@link #flatDfaProg()}, known without building it. */
+  /** Whether the forward DFA can run a flattened program for this pattern. */
   private final transient boolean forwardDfaSupported;
 
   /**
@@ -210,8 +210,8 @@ public final class Pattern implements Serializable {
 
   /**
    * DFA equivalence-class setup for the forward DFA program ({@link #flatDfaProg()}), shared across
-   * all Matcher instances. Built during construction unless the default {@code find()} runner is a
-   * literal runner; then built on first request.
+   * all Matcher instances. Built only for supported programs, either during construction or on
+   * first use when the default {@code find()} runner usually bypasses it.
    */
   private transient volatile Dfa.Setup forwardDfaSetup;
 
@@ -346,8 +346,7 @@ public final class Pattern implements Serializable {
     this.pattern = pattern;
     this.flags = flags;
     this.prog = prog;
-    if (enginePathOptions.dfa() && prog.numLoopRegs() > 0) {
-      this.flatProg = prog.flattenedCopy();
+    if (enginePathOptions.dfa() && !prog.hasPreviousMatchEnd() && prog.numLoopRegs() > 0) {
       int emptyStopBudget =
           (int)
               Math.min(
@@ -355,14 +354,16 @@ public final class Pattern implements Serializable {
                   (long) prog.size() * EMPTY_STOP_DFA_MAX_INST_FACTOR
                       + EMPTY_STOP_DFA_MAX_INST_SLACK);
       Prog dfaProg = Compiler.compileForDfa(prepared, false, true, emptyStopBudget);
+      this.dfaGroupZeroReliable = dfaProg != null;
+      if (dfaProg == null) {
+        dfaProg = Compiler.compileForDfa(prepared, false, false);
+      }
       if (dfaProg != null) {
-        this.flatDfaProg = dfaProg.flattenedCopy();
-        this.dfaGroupZeroReliable = true;
-      } else {
-        Prog existenceDfaProg = Compiler.compileForDfa(prepared, false, false);
-        this.flatDfaProg =
-            existenceDfaProg != null ? existenceDfaProg.flattenedCopy() : this.flatProg;
-        this.dfaGroupZeroReliable = false;
+        Prog flattened = dfaProg.flattenedCopy();
+        if (supportsDfa(flattened)) {
+          this.flatDfaProg = flattened;
+          this.flatProg = prog.flattenedCopy();
+        }
       }
     } else {
       this.dfaGroupZeroReliable = prog.numLoopRegs() == 0;
@@ -468,20 +469,11 @@ public final class Pattern implements Serializable {
     }
     this.defaultPreparedMatchRunner = createPreparedRunner(false);
     this.regionPreparedMatchRunner = createPreparedRunner(true);
-    // Literal runners answer String find() without the forward DFA. Its program and setup are
-    // built on first use by a path that needs the DFA, including UTF-8 find() for folded literals.
-    if (!(defaultPreparedMatchRunner instanceof Matcher.LiteralPreparedRunner
-        || defaultPreparedMatchRunner instanceof Matcher.LiteralAlternationPreparedRunner)) {
+    this.forwardDfaSupported = computeForwardDfaSupport();
+    // Programs the forward DFA cannot run never need its setup.
+    if (forwardDfaSupported && defaultFindUsuallyRunsForwardDfa()) {
       forwardDfaSetup();
     }
-    // Flattening removes unreachable instructions, so eager paths must inspect their actual
-    // prepared program. Only literal runners defer this work; their source has no grapheme or
-    // loop-register instructions, and therefore already establishes support.
-    Prog forwardProgram = flatDfaProg != null ? flatDfaProg : flatProg != null ? flatProg : prog;
-    this.forwardDfaSupported =
-        enginePathOptions.dfa()
-            && !prog.hasPreviousMatchEnd()
-            && supportsForwardDfa(forwardProgram);
     RejectPrefilter baseFindReject =
         this.innerLiteralSearch == null || !this.forwardDfaSupported ? this.rejectPrefilter : null;
     RejectPrefilter utf8FindReject = baseFindReject;
@@ -529,6 +521,72 @@ public final class Pattern implements Serializable {
     if (SafeReMatchDiagnostics.isEnabled(listener)) {
       listener.onPatternCompiled(new PatternCompiledEvent(descriptor()));
     }
+  }
+
+  /**
+   * Returns whether the forward DFA implements every instruction of the program it would run. When
+   * the source program has instructions it does not implement, flattening may still remove them as
+   * unreachable; the flattened copy made to check is kept only if it is supported.
+   */
+  private boolean computeForwardDfaSupport() {
+    if (!enginePathOptions.dfa() || prog.hasPreviousMatchEnd()) {
+      return false;
+    }
+    // A loop-register program needs a separate variant, prepared above if supported.
+    if (prog.numLoopRegs() > 0) {
+      return flatDfaProg != null;
+    }
+    // Flattening only removes unreachable instructions, so a supported program stays supported.
+    if (supportsDfa(prog)) {
+      return true;
+    }
+    Prog flattened = prog.flattenedCopy();
+    if (!supportsDfa(flattened)) {
+      return false;
+    }
+    flatProg = flattened;
+    return true;
+  }
+
+  /**
+   * Returns whether the default runner's String {@code find()} usually runs the forward DFA. When
+   * it does not, the forward DFA program and setup are built on first use by an operation that
+   * needs them.
+   *
+   * <ul>
+   *   <li>Literal, literal-alternation and keyword runners search without it.
+   *   <li>The single-class runner searches without it when the pattern is a single character class.
+   *   <li>The start-anchored OnePass runner runs OnePass on inputs up to {@link
+   *       Matcher#ONEPASS_TEXT_LIMIT_WITH_CAPTURES} when the pattern has capturing groups. Without
+   *       groups, its limit is short enough that the forward DFA is the usual engine.
+   * </ul>
+   *
+   * <p>Operations that build the forward DFA on first use for these patterns include region
+   * searches, {@code matches()} and {@code lookingAt()} on keyword patterns, {@code asPredicate()}
+   * and {@code find(Utf8Input)} on single-class and OnePass patterns, {@code replaceAll()} and
+   * {@code split()} on OnePass patterns, and OnePass searches over longer inputs.
+   *
+   * <p>This runs before the default runner is wrapped for the reverse-inner search, which uses the
+   * forward DFA. That search never applies to these runners: it requires an unaccelerated start
+   * plan and no leading text anchor.
+   */
+  private boolean defaultFindUsuallyRunsForwardDfa() {
+    Matcher.PreparedMatchRunner runner = defaultPreparedMatchRunner;
+    if (runner instanceof Matcher.LiteralPreparedRunner
+        || runner instanceof Matcher.LiteralAlternationPreparedRunner
+        || runner instanceof Matcher.KeywordAlternationPreparedRunner) {
+      return false;
+    }
+    if (runner instanceof Matcher.SingleCharClassPreparedRunner) {
+      return matchDescriptor.singleCharClass() == null;
+    }
+    if (runner instanceof Matcher.OnePassAnchoredPreparedRunner) {
+      // Inspect the field: the accessor would build OnePass.
+      OnePassAnalysis analysis = onePassAnalysis;
+      // canFind() implies a start-anchored program.
+      return analysis == null || !analysis.canFind() || numGroups() == 0;
+    }
+    return true;
   }
 
   private static boolean canUseLiteralPreparedRunner(
@@ -1938,12 +1996,12 @@ public final class Pattern implements Serializable {
 
   /**
    * Returns the flattened program executed by forward DFAs and {@link StartRegisterSearch},
-   * building it lazily when the pattern has no loop registers. Returns {@code null} when DFA
-   * execution is disabled.
+   * building it lazily when the pattern has no loop registers. Returns {@code null} when the
+   * forward DFA is disabled or cannot run this pattern.
    */
   Prog flatDfaProg() {
     Prog p = flatDfaProg;
-    if (p == null && enginePathOptions.dfa()) {
+    if (p == null && forwardDfaSupported) {
       // Only reached without loop registers, where the DFA program is the flattened program.
       // Unsynchronized publication is benign because flatProg() returns one shared instance.
       p = flatProg();
@@ -1961,7 +2019,7 @@ public final class Pattern implements Serializable {
     return forwardDfaSupported;
   }
 
-  private static boolean supportsForwardDfa(Prog p) {
+  private static boolean supportsDfa(Prog p) {
     return p != null
         && !p.hasGraphemeSemantics()
         && !p.hasPreviousMatchEnd()
@@ -2499,12 +2557,14 @@ public final class Pattern implements Serializable {
               }
             }
             // The reverse DFA executes only the flattened program.
-            frp = graph.flattenedCopy();
-            // Share the forward program's class table when the classes are the same.
-            reverseDfaSetup = Dfa.buildSetup(frp, forwardDfaSetup());
-            contextFreeReverseLanguage =
-                hasContextFreeLanguage(prog) && hasContextFreeLanguage(frp);
-            flatReverseDfaProg = frp;
+            Prog flattened = graph.flattenedCopy();
+            if (supportsDfa(flattened)) {
+              // Share the class table if the forward program supports the same classes.
+              reverseDfaSetup = Dfa.buildSetup(flattened, forwardDfaSetup());
+              contextFreeReverseLanguage =
+                  hasContextFreeLanguage(prog) && hasContextFreeLanguage(flattened);
+              flatReverseDfaProg = flattened;
+            }
           }
           reverseDfaPrepared = true;
         }
@@ -2515,12 +2575,11 @@ public final class Pattern implements Serializable {
 
   Dfa.Setup forwardDfaSetup() {
     Dfa.Setup setup = forwardDfaSetup;
-    if (setup == null) {
+    if (setup == null && forwardDfaSupported) {
       synchronized (this) {
         setup = forwardDfaSetup;
         if (setup == null) {
-          Prog dfaProg = flatDfaProg();
-          setup = Dfa.buildSetup(dfaProg != null ? dfaProg : prog);
+          setup = Dfa.buildSetup(flatDfaProg());
           forwardDfaSetup = setup;
         }
       }
