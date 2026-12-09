@@ -128,7 +128,7 @@ final class OnePass {
     this.boundaries = boundaries;
     this.asciiClassMap = buildAsciiClassMap(boundaries);
     this.anchorEnd = anchorEnd;
-    this.dollarAnchorEnd = dollarAnchorEnd;
+    this.dollarAnchorEnd = anchorEnd && dollarAnchorEnd;
     this.dollarAnchorUnixLines = dollarAnchorUnixLines;
     this.hasGraphemeSemantics = hasGraphemeSemantics;
   }
@@ -555,6 +555,10 @@ final class OnePass {
       int[] scratchCap) {
     GraphemeSupport.Context graphemeContext =
         GraphemeSupport.Context.create(text, hasGraphemeSemantics);
+    if (endMatch && text instanceof StringInputScanner scanner) {
+      return searchFullString(
+          scanner, startPos, endPos, nsubmatch, reuseGroups, scratchCap, graphemeContext);
+    }
     return search(
         text, startPos, endPos, endMatch, nsubmatch, reuseGroups, scratchCap, graphemeContext);
   }
@@ -584,12 +588,14 @@ final class OnePass {
         text instanceof StringInputScanner stringScanner ? stringScanner.text() : null;
 
     int pos = startPos;
+    // A stripped trailing $ only allows an early match right before a trailing line terminator.
+    int dollarPos = dollarPos(text, endMatch);
     // Main loop: process characters from startPos to endPos-1.  The match check at endPos is
     // handled after the loop to avoid a redundant pos >= endPos comparison on every iteration.
     while (pos < endPos) {
       // Check match condition at current state BEFORE consuming next character.
       boolean shouldCopy = false;
-      if (!endMatch && !(anchorEnd && !dollarAnchorEnd)) {
+      if (!endMatch && (!anchorEnd || pos == dollarPos)) {
         long matchAct = fa[stateOffset + matchColumn];
         if (matchAct != NO_ACTION) {
           int reqEmpty = (int) (matchAct & EMPTY_MASK);
@@ -651,7 +657,7 @@ final class OnePass {
 
       if (shouldCopy) {
         boolean skipCopy = false;
-        if ((action & MATCH_WINS_MASK) == 0) {
+        if (!anchorEnd && (action & MATCH_WINS_MASK) == 0) {
           int nextStateOffset = (int) (action >>> INDEX_SHIFT);
           long nextMatchAct = fa[nextStateOffset + matchColumn];
           if (nextMatchAct != NO_ACTION && (nextMatchAct & EMPTY_MASK) == 0) {
@@ -710,14 +716,105 @@ final class OnePass {
     if (endMatch && bestCap[1] != endPos) {
       return null;
     }
-    if (anchorEnd && bestCap[1] != endPos) {
-      // $ (dollarAnchorEnd) allows the match to end before a trailing line terminator.
-      if (!dollarAnchorEnd
-          || !Nfa.isAtTrailingLineTerminator(text, bestCap[1], dollarAnchorUnixLines)) {
-        return null;
-      }
+    if (anchorEnd && bestCap[1] != endPos && bestCap[1] != dollarPos) {
+      return null;
     }
     return bestCap;
+  }
+
+  private int dollarPos(InputScanner text, boolean endMatch) {
+    return !endMatch && dollarAnchorEnd
+        ? text.trailingLineTerminatorStart(dollarAnchorUnixLines, text.length())
+        : -1;
+  }
+
+  private int[] searchFullString(
+      StringInputScanner scanner,
+      int startPos,
+      int endPos,
+      int nsubmatch,
+      int[] reuseGroups,
+      int[] scratchCap,
+      GraphemeSupport.Context graphemeContext) {
+    int ncap = 2 * Math.max(nsubmatch, 1);
+    int[] cap = scratchCap != null && scratchCap.length >= ncap ? scratchCap : new int[ncap];
+    Arrays.fill(cap, 0, ncap, -1);
+    cap[0] = startPos;
+
+    int stateOffset =
+        fullStringEndState(scanner, scanner.text(), startPos, endPos, cap, graphemeContext);
+    if (stateOffset < 0) {
+      return null;
+    }
+    long action = flatActions[stateOffset + boundaries.length];
+    long conditions = action & CONDITION_MASK;
+    if (action == NO_ACTION
+        || !applyTransitionConditions(conditions, scanner, endPos, cap, graphemeContext)) {
+      return null;
+    }
+    cap[1] = endPos;
+    int[] result = reuseGroups != null && reuseGroups.length >= ncap ? reuseGroups : new int[ncap];
+    System.arraycopy(cap, 0, result, 0, ncap);
+    return result;
+  }
+
+  /** Traverses a full String match and returns the state for the endpoint check. */
+  private int fullStringEndState(
+      InputScanner scanner,
+      String text,
+      int startPos,
+      int endPos,
+      int[] cap,
+      GraphemeSupport.Context graphemeContext) {
+    long[] actions = flatActions;
+    int[] asciiClasses = asciiClassMap;
+    int stateOffset = 0;
+    int pos = startPos;
+    while (pos < endPos) {
+      char ch = text.charAt(pos);
+      int nextPos = pos + 1;
+      int cls;
+      if (ch < 128) {
+        cls = asciiClasses[ch];
+      } else if (Character.isHighSurrogate(ch)
+          && nextPos < endPos
+          && Character.isLowSurrogate(text.charAt(nextPos))) {
+        cls = classOf(Character.toCodePoint(ch, text.charAt(nextPos)));
+        nextPos++;
+      } else {
+        cls = classOf(ch);
+      }
+      long action = actions[stateOffset + cls];
+      if (action == NO_ACTION) {
+        return -1;
+      }
+      long conditions = action & CONDITION_MASK;
+      if (conditions != 0
+          && !applyTransitionConditions(conditions, scanner, pos, cap, graphemeContext)) {
+        return -1;
+      }
+      stateOffset = (int) (action >>> INDEX_SHIFT);
+      pos = nextPos;
+    }
+    return pos == endPos ? stateOffset : -1;
+  }
+
+  private boolean applyTransitionConditions(
+      long conditions,
+      InputScanner text,
+      int pos,
+      int[] cap,
+      GraphemeSupport.Context graphemeContext) {
+    int reqEmpty = (int) (conditions & EMPTY_MASK);
+    if (reqEmpty != 0
+        && (reqEmpty & ~Nfa.emptyFlags(text, pos, hasGraphemeSemantics, graphemeContext)) != 0) {
+      return false;
+    }
+    int capMask = (int) ((conditions >>> CAP_SHIFT) & CAP_REG_MASK);
+    if (capMask != 0) {
+      applyCaptures(capMask, pos, cap);
+    }
+    return true;
   }
 
   /**
