@@ -117,12 +117,12 @@ public final class Pattern implements Serializable {
   private final transient Prog prog;
 
   /**
-   * Flattened copies of {@link #prog} for the DFA. Built in the constructor unless the default
-   * {@code find()} runner never uses the forward DFA; then built on first use. Patterns with loop
-   * registers always build them eagerly, since that requires a separate compilation.
+   * Flattened copy of {@link #prog}. Used by the forward DFA when no separate program is needed,
+   * and shared with the NFA when eligible. For loop-register patterns it is built only on request.
    */
   private transient volatile Prog flatProg;
 
+  /** Flattened forward DFA program, compiled separately for supported loop-register patterns. */
   private transient volatile Prog flatDfaProg;
 
   /** Whether the forward DFA can run a flattened program for this pattern. */
@@ -362,7 +362,6 @@ public final class Pattern implements Serializable {
         Prog flattened = dfaProg.flattenedCopy();
         if (supportsDfa(flattened)) {
           this.flatDfaProg = flattened;
-          this.flatProg = prog.flattenedCopy();
         }
       }
     } else {
