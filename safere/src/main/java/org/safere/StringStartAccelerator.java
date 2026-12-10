@@ -127,6 +127,13 @@ sealed interface StringStartAccelerator {
   }
 
   /** Uses the same plans on a bounded, region-relative String view. */
+  @MaxBytecodeSize(
+      value = 305,
+      reason =
+          "HotSpot C2 inlines hot callees up to FreqInlineSize (325) bytes. Region find() and DFA"
+              + " candidate loops dispatch here; keep cold UTF-16 code-unit class branches in"
+              + " helpers so this stays below 325 bytes. A/B MatcherApiBenchmark.fixedRegion.*"
+              + " before raising this.")
   static int findNextCandidate(
       StringStartAccelerator accelerator,
       StringRegionInputScanner text,
@@ -148,17 +155,7 @@ sealed interface StringStartAccelerator {
         }
         yield Utf16.indexOfUnicodeIgnoreCase(text, ucil.prefix(), fromIndex);
       }
-      case CharClass cc -> {
-        if (cc.singleUtf16() >= 0) {
-          yield text.indexOfCodeUnit((char) cc.singleUtf16(), fromIndex, text.length());
-        }
-        if (cc.utf16CodeUnitScan()) {
-          CharClassScanInfo info = cc.scanInfo();
-          yield text.indexOfCodeUnitClass(
-              info.ranges(), info.bitmap0(), info.bitmap1(), fromIndex, text.length());
-        }
-        yield text.indexOfCharClass(cc.scanInfo(), fromIndex);
-      }
+      case CharClass cc -> cc.findCandidate(text, fromIndex);
       case FixedOffset fo -> fo.findCandidate(text, fromIndex, unixLines);
       case FixedOffsetClass fc -> fc.findCandidate(text, fromIndex, unixLines);
       case LineAnchor la -> la.findCandidate(text, fromIndex, unixLines);
@@ -738,6 +735,29 @@ sealed interface StringStartAccelerator {
       }
       return indexOfCharClass(
           text, lowTable, scanInfo.ranges(), scanInfo.isAscii(), utf16CodeUnitScan, fromIndex);
+    }
+
+    @MaxBytecodeSize(
+        value = 35,
+        reason =
+            "HotSpot C2's MaxInlineSize (35) bytes is the default inlining size limit for small"
+                + " methods (subject to call-site limits). findNextCandidate(...,"
+                + " StringRegionInputScanner, ...) delegates CharClass dispatch here; keep the cold"
+                + " UTF-16 code-unit branch in findUtf16CodeUnitCandidate so this stays within the"
+                + " 35-byte budget. A/B MatcherApiBenchmark.fixedRegion.* before raising this.")
+    int findCandidate(StringRegionInputScanner text, int fromIndex) {
+      if (utf16CodeUnitScan) {
+        return findUtf16CodeUnitCandidate(text, fromIndex);
+      }
+      return text.indexOfCharClass(scanInfo, fromIndex);
+    }
+
+    private int findUtf16CodeUnitCandidate(StringRegionInputScanner text, int fromIndex) {
+      if (singleUtf16 >= 0) {
+        return text.indexOfCodeUnit((char) singleUtf16, fromIndex, text.length());
+      }
+      return text.indexOfCodeUnitClass(
+          scanInfo.ranges(), scanInfo.bitmap0(), scanInfo.bitmap1(), fromIndex, text.length());
     }
 
     private static int indexOfCharClass(
