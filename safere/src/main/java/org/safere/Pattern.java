@@ -457,6 +457,7 @@ public final class Pattern implements Serializable {
             ? LiteralAlternation.compile(
                 ast,
                 rejectPrefilter instanceof RejectPrefilter.DisjointLiterals,
+                enginePathOptions.dfa(),
                 utf8StartAccelerator instanceof Utf8StartAccelerator.CharClass charClass
                     ? charClass
                     : null)
@@ -553,7 +554,8 @@ public final class Pattern implements Serializable {
    * needs them.
    *
    * <ul>
-   *   <li>Literal, literal-alternation and keyword runners search without it.
+   *   <li>Literal, literal-alternation and keyword runners can search without it. A dense literal
+   *       alternation can build it on demand when the search hands off to the DFA.
    *   <li>The single-class runner searches without it when the pattern is a single character class.
    *   <li>The start-anchored OnePass runner runs OnePass on inputs up to {@link
    *       Matcher#ONEPASS_TEXT_LIMIT_WITH_CAPTURES} when the pattern has capturing groups. Without
@@ -849,6 +851,12 @@ public final class Pattern implements Serializable {
         : findWithoutDiagnostics(scanner);
   }
 
+  long findLiteralAlternationAfterDfa(InputScanner scanner, int from) {
+    return literalAlternation != null && enginePathOptions.literalFastPaths()
+        ? literalAlternation.findAfterDfa(scanner, from)
+        : LiteralAlternation.FALLBACK;
+  }
+
   /**
    * Answers {@link #find(Utf8Input)} with the literal-alternation search when it applies. Kept out
    * of {@link #findWithoutDiagnostics}, whose compiled code is sensitive to its bytecode size.
@@ -858,9 +866,35 @@ public final class Pattern implements Serializable {
         enginePathOptions.literalFastPaths()
             ? literalAlternation.find(scanner, 0)
             : LiteralAlternation.FALLBACK;
+    if (match < LiteralAlternation.FALLBACK) {
+      return findAfterLiteralAlternation(scanner, LiteralAlternation.fallbackStart(match), null);
+    }
     return match == LiteralAlternation.FALLBACK
         ? findWithoutDiagnostics(scanner)
         : match != LiteralAlternation.NO_MATCH;
+  }
+
+  /** Continues an existence search for complete literals from the first unresolved start. */
+  private boolean findAfterLiteralAlternation(
+      Utf8InputScanner scanner, int from, DiagnosticAccumulator diagnostics) {
+    if (diagnostics != null) {
+      diagnostics.participate(MatchStrategy.DFA, StrategyRole.REJECT_PREFILTER);
+      diagnostics.incrementForwardDfaSearchCount();
+    }
+    Dfa.SearchResult result =
+        forwardExistenceDfa().searchExists(scanner, from, false, false, AdaptiveBackoff.NEUTRAL);
+    if (result != null) {
+      if (diagnostics != null) {
+        diagnostics.boundary(MatchStrategy.DFA);
+      }
+      return result.matched();
+    }
+    if (diagnostics != null) {
+      diagnostics.decision(
+          MatchStrategy.DFA, StrategyDisposition.FALLBACK, StrategyReason.DFA_BUDGET_EXCEEDED);
+      diagnostics.boundary(MatchStrategy.LITERAL_ALTERNATION);
+    }
+    return literalAlternation.findAfterDfa(scanner, from) != LiteralAlternation.NO_MATCH;
   }
 
   /**
@@ -1011,6 +1045,10 @@ public final class Pattern implements Serializable {
     }
     if (literalAlternation != null && enginePathOptions.literalFastPaths()) {
       long match = literalAlternation.find(scanner, 0);
+      if (match < LiteralAlternation.FALLBACK) {
+        return findAfterLiteralAlternation(
+            scanner, LiteralAlternation.fallbackStart(match), diagnostics);
+      }
       if (match != LiteralAlternation.FALLBACK) {
         diagnostics.boundary(MatchStrategy.LITERAL_ALTERNATION);
         return match != LiteralAlternation.NO_MATCH;
@@ -1604,10 +1642,9 @@ public final class Pattern implements Serializable {
 
   /**
    * Returns whether this pattern occurs in {@code input}, with the same result as {@code
-   * matcher(input).find()} but without creating a matcher or computing match bounds. Follows the
-   * same strategy sequence as {@link #findWithoutDiagnostics(Utf8InputScanner)}, with the String
-   * literal, prefix and start-accelerator data. With diagnostics enabled, delegates to a matcher so
-   * the reported operation is unchanged.
+   * matcher(input).find()} but without creating a matcher or computing match bounds. Uses the
+   * String literal, prefix and start-accelerator data. With diagnostics enabled, delegates to a
+   * matcher so the reported operation is unchanged.
    */
   private boolean findInString(String input) {
     if (!canFindWithoutMatcher() || SafeReMatchDiagnostics.isEnabled(diagnostics())) {
@@ -1686,6 +1723,10 @@ public final class Pattern implements Serializable {
                 AdaptiveBackoff.NEUTRAL);
     if (result != null) {
       return result.matched();
+    }
+    long literalMatch = findLiteralAlternationAfterDfa(scanner, searchStart);
+    if (literalMatch != LiteralAlternation.FALLBACK) {
+      return literalMatch != LiteralAlternation.NO_MATCH;
     }
     return Nfa.search(
             nfaProg(prog),
