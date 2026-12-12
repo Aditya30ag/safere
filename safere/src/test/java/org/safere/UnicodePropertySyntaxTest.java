@@ -8,10 +8,11 @@ package org.safere;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.ibm.icu.lang.UProperty;
 import com.ibm.icu.lang.UScript;
+import com.ibm.icu.text.UnicodeSet;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.TreeSet;
 import java.util.regex.PatternSyntaxException;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.DisplayName;
@@ -941,16 +942,17 @@ class UnicodePropertySyntaxTest {
     };
 
     /**
-     * For each script SafeRE supports, its ISO 15924 alias from pinned ICU4J, when this JDK's
-     * UnicodeScript.forName accepts that alias.
+     * For each script this JDK defines, its ISO 15924 alias and long name from pinned ICU4J, when
+     * this JDK's UnicodeScript.forName accepts that alias.
      */
     static Stream<Arguments> scriptAliases() {
       List<Arguments> aliases = new ArrayList<>();
-      for (String name : new TreeSet<>(UnicodeGeneratedTables.SCRIPTS.keySet())) {
-        int[] codes = UScript.getCode(name);
+      for (Character.UnicodeScript script : Character.UnicodeScript.values()) {
+        int[] codes = UScript.getCode(script.name());
         if (codes == null || codes.length == 0) {
           continue;
         }
+        String name = UScript.getName(codes[0]);
         String alias = UScript.getShortName(codes[0]);
         if (alias == null || alias.equalsIgnoreCase(name) || !acceptedByJdkScriptLookup(alias)) {
           continue;
@@ -969,11 +971,13 @@ class UnicodePropertySyntaxTest {
       }
     }
 
-    /** Range edges and neighbors of a property table, plus a sparse sample of all code points. */
-    private static List<Integer> probes(int[][] table) {
+    /** Range edges and neighbors of an ICU4J set, plus a sparse sample of all code points. */
+    private static List<Integer> probes(UnicodeSet set) {
       List<Integer> probes = new ArrayList<>();
-      for (int[] range : table) {
-        for (int cp : new int[] {range[0] - 1, range[0], range[1], range[1] + 1}) {
+      for (int i = 0; i < set.getRangeCount(); i++) {
+        int start = set.getRangeStart(i);
+        int end = set.getRangeEnd(i);
+        for (int cp : new int[] {start - 1, start, end, end + 1}) {
           if (cp >= 0 && cp <= Character.MAX_CODE_POINT) {
             probes.add(cp);
           }
@@ -999,12 +1003,16 @@ class UnicodePropertySyntaxTest {
     @ParameterizedTest(name = "\\p'{'Is{0}'}' = \\p'{'Is{1}'}'")
     @MethodSource("scriptAliases")
     @DisplayName("Is-prefixed script aliases match the script and the sc= keyword")
+    @DisabledForCrosscheck(
+        "Compares SafeRE spellings over pinned Unicode 18 ranges; JDK Unicode versions differ")
     void isPrefixedScriptAliasMatchesScript(String alias, String name) {
       Pattern isAlias = Pattern.compile("\\p{Is" + alias + "}");
       Pattern isName = Pattern.compile("\\p{Is" + name + "}");
       Pattern keywordAlias = Pattern.compile("\\p{sc=" + alias + "}");
       Pattern negatedAlias = Pattern.compile("\\P{Is" + alias + "}");
-      for (int cp : probes(UnicodeTables.unicodeGroups().get(name))) {
+      UnicodeSet script =
+          new UnicodeSet().applyIntPropertyValue(UProperty.SCRIPT, UScript.getCode(alias)[0]);
+      for (int cp : probes(script)) {
         boolean expected = matchesCodePoint(isName, cp);
         assertThat(matchesCodePoint(isAlias, cp))
             .as("\\p{Is%s} at U+%04X", alias, cp)
@@ -1043,13 +1051,11 @@ class UnicodePropertySyntaxTest {
     @ParameterizedTest
     @ValueSource(strings = {"LC", "IsLC", "gc=LC", "general_category=LC", "GC=LC"})
     @DisplayName("LC matches Lu, Ll, and Lt without case closure, in every spelling")
+    @DisabledForCrosscheck(
+        "Compares SafeRE spellings over pinned Unicode 18 ranges; JDK Unicode versions differ")
     void casedLetterCategoryMatchesUppercaseLowercaseAndTitlecaseLetters(String spelling) {
       Pattern reference = Pattern.compile("[\\p{Lu}\\p{Ll}\\p{Lt}]");
-      int[][] casedLetters =
-          UnicodeTables.mergeRangeTables(
-              UnicodeTables.unicodeGroups().get("Lu"),
-              UnicodeTables.unicodeGroups().get("Ll"),
-              UnicodeTables.unicodeGroups().get("Lt"));
+      UnicodeSet casedLetters = new UnicodeSet("[[:Lu:][:Ll:][:Lt:]]");
       for (int flags : CASE_FLAGS) {
         Pattern positive = Pattern.compile("\\p{" + spelling + "}", flags);
         Pattern negated = Pattern.compile("\\P{" + spelling + "}", flags);
