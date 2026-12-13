@@ -165,6 +165,12 @@ Lead with outcomes. Use this order when it fits the evidence:
    functionality.
 9. Interpretation of tradeoffs and limitations.
 
+When the suite includes `utf8CaptureBounds`, report these workloads in a separate
+table from Java String workloads that extract capture text. Explain that the
+engines search pre-existing UTF-8 and return capture positions as byte offsets.
+Compare SafeRE UTF-8 with each native engine on shared rows and identify gaps
+in coverage.
+
 Include:
 
 - the full benchmarked SafeRE SHA and that commit's UTC date/time using `Z` notation;
