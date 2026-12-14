@@ -18,6 +18,12 @@ final class RegexLexer {
   private static final int UNREAD = -2;
   private static final int MAX_LOOKAHEAD = 2;
 
+  // Constructs that java.util.regex accepts but the linear-time engine cannot support.
+  private static final String LOOKAHEAD_ERROR = "lookahead is not supported";
+  private static final String LOOKBEHIND_ERROR = "lookbehind is not supported";
+  private static final String ATOMIC_GROUP_ERROR = "atomic groups are not supported";
+  private static final String NAMED_BACKREFERENCE_ERROR = "named backreferences are not supported";
+
   enum Kind {
     END,
     LITERAL,
@@ -388,7 +394,15 @@ final class RegexLexer {
         }
       }
       case '1', '2', '3', '4', '5', '6', '7', '8', '9' ->
-          throw error("backreferences are not supported", out.start);
+          throw error(
+              inClass ? "invalid escape sequence" : "backreferences are not supported", out.start);
+      case 'k' -> {
+        if (!inClass) {
+          skipTrivia();
+          if (peekRaw() == '<') throw error(NAMED_BACKREFERENCE_ERROR, out.start);
+        }
+        throw error("invalid escape sequence", out.start);
+      }
       case '0' -> {
         skipTrivia();
         if (peekRaw() < '0' || peekRaw() > '7')
@@ -515,7 +529,10 @@ final class RegexLexer {
     if (peekRaw() == '<' || peekRaw() == 'P') {
       boolean pythonName = readRaw() == 'P';
       if (pythonName && readRaw() != '<') throw error("invalid Perl operator", out.start);
-      if (peekRaw() == '=' || peekRaw() == '!') throw error("invalid Perl operator", out.start);
+      skipTrivia();
+      if (peekRaw() == '=' || peekRaw() == '!') {
+        throw error(pythonName ? "invalid Perl operator" : LOOKBEHIND_ERROR, out.start);
+      }
       StringBuilder name = new StringBuilder();
       skipTrivia();
       while (peekRaw() >= 0 && peekRaw() != '>') {
@@ -528,9 +545,8 @@ final class RegexLexer {
         throw error("invalid named capture: " + out.text, out.start);
       return;
     }
-    if (peekRaw() == '=' || peekRaw() == '!' || peekRaw() == '>') {
-      throw error("invalid Perl operator", out.start);
-    }
+    if (peekRaw() == '=' || peekRaw() == '!') throw error(LOOKAHEAD_ERROR, out.start);
+    if (peekRaw() == '>') throw error(ATOMIC_GROUP_ERROR, out.start);
     int nextFlags = flags;
     boolean negated = false;
     boolean sawFlags = false;

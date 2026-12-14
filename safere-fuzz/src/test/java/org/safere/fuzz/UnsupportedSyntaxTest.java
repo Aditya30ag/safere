@@ -15,18 +15,21 @@ import org.junit.jupiter.api.Test;
 import org.safere.Pattern;
 
 final class UnsupportedSyntaxTest {
-  private static final String GROUP_ERROR = "invalid Perl operator";
+  private static final String LOOKAHEAD_ERROR = "lookahead is not supported";
+  private static final String LOOKBEHIND_ERROR = "lookbehind is not supported";
+  private static final String ATOMIC_GROUP_ERROR = "atomic groups are not supported";
+  private static final String NAMED_REFERENCE_ERROR = "named backreferences are not supported";
   private static final String ESCAPE_ERROR = "invalid escape sequence";
   private static final String REFERENCE_ERROR = "backreferences are not supported";
   private static final String POSSESSIVE_ERROR = "possessive quantifiers are not supported";
 
   static final List<Feature> FEATURES =
       List.of(
-          new Feature("(?=a)a", null, GROUP_ERROR, true),
-          new Feature("(?!b)a", null, GROUP_ERROR, true),
-          new Feature("a(?<=a)b", null, GROUP_ERROR, true),
-          new Feature("a(?<!b)", null, GROUP_ERROR, true),
-          new Feature("(?>a+)", null, GROUP_ERROR, true),
+          new Feature("(?=a)a", null, LOOKAHEAD_ERROR, true),
+          new Feature("(?!b)a", null, LOOKAHEAD_ERROR, true),
+          new Feature("a(?<=a)b", null, LOOKBEHIND_ERROR, true),
+          new Feature("a(?<!b)", null, LOOKBEHIND_ERROR, true),
+          new Feature("(?>a+)", null, ATOMIC_GROUP_ERROR, true),
           new Feature("(a)\\1", null, REFERENCE_ERROR, true),
           new Feature("(a)\\12", null, REFERENCE_ERROR, true),
           new Feature("\\123", null, REFERENCE_ERROR, true),
@@ -35,7 +38,9 @@ final class UnsupportedSyntaxTest {
           new Feature("\\12*", null, REFERENCE_ERROR, true),
           new Feature("\\2222*", null, REFERENCE_ERROR, true),
           new Feature("3*\\2222*", null, REFERENCE_ERROR, true),
-          new Feature("(?<item>a)\\k<item>", null, ESCAPE_ERROR, true),
+          new Feature("(?<item>a)\\k<item>", null, NAMED_REFERENCE_ERROR, true),
+          new Feature("(?<item>a)\\k<item>+", null, NAMED_REFERENCE_ERROR, true),
+          new Feature("\\k<item>", null, NAMED_REFERENCE_ERROR, false),
           new Feature("a", "+", POSSESSIVE_ERROR, true),
           new Feature("[ab]", "*", POSSESSIVE_ERROR, true),
           new Feature("(a?)", "?", POSSESSIVE_ERROR, true),
