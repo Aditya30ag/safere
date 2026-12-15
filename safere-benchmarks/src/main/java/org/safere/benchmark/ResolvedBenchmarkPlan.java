@@ -125,6 +125,11 @@ final class ResolvedBenchmarkPlan {
   static List<Engine> engines() {
     List<Engine> result = new ArrayList<>();
     for (RegexEngineVariant variant : RegexEngineVariant.values()) {
+      var modes = EnumSet.allOf(DeclarativeBenchmarkPlan.MeasurementMode.class);
+      if (variant == RegexEngineVariant.RE2_FFM_STRING_CONVERSION) {
+        // The Java heap delta misses native state and includes the input conversion.
+        modes.remove(DeclarativeBenchmarkPlan.MeasurementMode.RETAINED_MEMORY);
+      }
       result.add(
           new Engine(
               variant.id(),
@@ -134,7 +139,7 @@ final class ResolvedBenchmarkPlan {
               "java",
               variant.declaration(),
               EnumSet.allOf(DeclarativeBenchmarkPlan.Operation.class),
-              EnumSet.allOf(DeclarativeBenchmarkPlan.MeasurementMode.class),
+              modes,
               variant == RegexEngineVariant.SAFERE_STRING
                       || variant == RegexEngineVariant.SAFERE_UTF8
                       || variant == RegexEngineVariant.SAFERE_UTF8_VECTOR
@@ -145,6 +150,9 @@ final class ResolvedBenchmarkPlan {
                       : Set.of("0")));
     }
 
+    EnumSet<DeclarativeBenchmarkPlan.Operation> memoryOperations =
+        EnumSet.copyOf(PORTABLE_OPERATIONS);
+    memoryOperations.add(DeclarativeBenchmarkPlan.Operation.WORKING_MEMORY);
     result.add(
         portableEngine(
             "re2_cpp",
@@ -154,8 +162,8 @@ final class ResolvedBenchmarkPlan {
             "re2-cpp",
             true,
             true,
-            false,
-            PORTABLE_OPERATIONS,
+            true,
+            memoryOperations,
             PORTABLE_MODES));
     result.add(
         portableEngine(
@@ -186,6 +194,7 @@ final class ResolvedBenchmarkPlan {
                     DeclarativeBenchmarkPlan.Feature.LOOKING_AT,
                     DeclarativeBenchmarkPlan.Feature.MATCHER_STATE,
                     DeclarativeBenchmarkPlan.Feature.REGIONS,
+                    DeclarativeBenchmarkPlan.Feature.RETAINED_HEAP,
                     DeclarativeBenchmarkPlan.Feature.PATTERN_SET,
                     DeclarativeBenchmarkPlan.Feature.UTF8_INPUT,
                     DeclarativeBenchmarkPlan.Feature.LINEAR_TIME),
@@ -193,6 +202,7 @@ final class ResolvedBenchmarkPlan {
                 true),
             EnumSet.of(
                 DeclarativeBenchmarkPlan.Operation.FIND,
+                DeclarativeBenchmarkPlan.Operation.WORKING_MEMORY,
                 DeclarativeBenchmarkPlan.Operation.EXISTS,
                 DeclarativeBenchmarkPlan.Operation.FIND_IN_WINDOW,
                 DeclarativeBenchmarkPlan.Operation.MATCHES,
@@ -202,10 +212,7 @@ final class ResolvedBenchmarkPlan {
                 DeclarativeBenchmarkPlan.Operation.COMPILE_AND_FIND,
                 DeclarativeBenchmarkPlan.Operation.COMPILE_AND_MATCHES,
                 DeclarativeBenchmarkPlan.Operation.PATTERN_SET_MATCHES),
-            EnumSet.of(
-                DeclarativeBenchmarkPlan.MeasurementMode.AVERAGE_TIME,
-                DeclarativeBenchmarkPlan.MeasurementMode.COMPILE_ONLY,
-                DeclarativeBenchmarkPlan.MeasurementMode.SINGLE_SHOT_COLD_START),
+            PORTABLE_MODES,
             Set.of("0")));
     result.add(
         portableEngine(
@@ -219,8 +226,7 @@ final class ResolvedBenchmarkPlan {
             true,
             PORTABLE_OPERATIONS,
             PORTABLE_MODES));
-    EnumSet<DeclarativeBenchmarkPlan.Operation> rustOperations =
-        EnumSet.copyOf(PORTABLE_OPERATIONS);
+    EnumSet<DeclarativeBenchmarkPlan.Operation> rustOperations = EnumSet.copyOf(memoryOperations);
     rustOperations.add(DeclarativeBenchmarkPlan.Operation.REPLACE_ALL_FUNCTION);
     result.add(
         portableEngine(
@@ -236,13 +242,12 @@ final class ResolvedBenchmarkPlan {
             PORTABLE_MODES,
             DeclarativeBenchmarkPlan.Feature.FUNCTIONAL_REPLACEMENT));
 
-    EnumSet<DeclarativeBenchmarkPlan.Feature> dotnetFeatures = portableFeatures(false, true, false);
+    EnumSet<DeclarativeBenchmarkPlan.Feature> dotnetFeatures = portableFeatures(false, true, true);
     dotnetFeatures.remove(DeclarativeBenchmarkPlan.Feature.UTF8_INPUT);
     dotnetFeatures.add(DeclarativeBenchmarkPlan.Feature.FUNCTIONAL_REPLACEMENT);
     dotnetFeatures.add(DeclarativeBenchmarkPlan.Feature.FLAGGED_COMPILE);
     dotnetFeatures.add(DeclarativeBenchmarkPlan.Feature.JAVA_CHARACTER_CLASS);
-    EnumSet<DeclarativeBenchmarkPlan.Operation> dotnetOperations =
-        EnumSet.copyOf(PORTABLE_OPERATIONS);
+    EnumSet<DeclarativeBenchmarkPlan.Operation> dotnetOperations = EnumSet.copyOf(memoryOperations);
     dotnetOperations.remove(DeclarativeBenchmarkPlan.Operation.UTF8_CAPTURE_BOUNDS);
     dotnetOperations.add(DeclarativeBenchmarkPlan.Operation.REPLACE_ALL_FUNCTION);
     dotnetOperations.add(DeclarativeBenchmarkPlan.Operation.FIND_ROTATING_UTF16);
@@ -261,10 +266,7 @@ final class ResolvedBenchmarkPlan {
                 EnumSet.noneOf(DeclarativeBenchmarkPlan.Flag.class),
                 true),
             dotnetOperations,
-            EnumSet.of(
-                DeclarativeBenchmarkPlan.MeasurementMode.AVERAGE_TIME,
-                DeclarativeBenchmarkPlan.MeasurementMode.COMPILE_ONLY,
-                DeclarativeBenchmarkPlan.MeasurementMode.SINGLE_SHOT_COLD_START),
+            PORTABLE_MODES,
             Set.of(
                 "0",
                 "CASE_INSENSITIVE_UNICODE_CASE",
@@ -435,6 +437,14 @@ final class ResolvedBenchmarkPlan {
       return new Exclusion(
           "unsupportedMeasurementMode",
           "engine does not implement measurement mode " + workload.measurement().mode().jsonName());
+    }
+    if (workload.measurement().mode() == DeclarativeBenchmarkPlan.MeasurementMode.RETAINED_MEMORY
+        && workload.operation() != DeclarativeBenchmarkPlan.Operation.COMPILE
+        && workload.operation() != DeclarativeBenchmarkPlan.Operation.WORKING_MEMORY
+        && workload.operation() != DeclarativeBenchmarkPlan.Operation.DFA_CACHE_GROWTH) {
+      return new Exclusion(
+          "unsupportedMeasurementMode",
+          "retained memory is unavailable for " + workload.operation().jsonName());
     }
     if (!engine.runner().equals("java")
         && workload.measurement().mode()
