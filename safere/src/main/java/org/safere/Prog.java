@@ -22,7 +22,9 @@ import java.util.Locale;
  */
 final class Prog {
 
-  final List<Inst> instructions = new ArrayList<>();
+  /** Mutable instruction list populated prior to {@link #freeze()}; {@code null} once frozen. */
+  List<Inst> instructions;
+
   private boolean didFlatten;
   private Inst[] instArray;
   private int start;
@@ -54,7 +56,9 @@ final class Prog {
   private boolean scalarTailMemoSupported;
 
   /** Creates an empty program. */
-  public Prog() {}
+  public Prog() {
+    this.instructions = new ArrayList<>();
+  }
 
   /** Creates a copy of another program. */
   public Prog(Prog other) {
@@ -66,12 +70,22 @@ final class Prog {
    * program's {@link Inst} objects, so it must not modify them.
    */
   private Prog(Prog other, boolean copyInstructions) {
-    if (copyInstructions) {
+    if (other.instArray != null) {
+      if (copyInstructions) {
+        this.instructions = new ArrayList<>(other.instArray.length);
+        for (Inst inst : other.instArray) {
+          this.instructions.add(new Inst(inst));
+        }
+      } else {
+        this.instructions = new ArrayList<>(Arrays.asList(other.instArray));
+      }
+    } else if (copyInstructions) {
+      this.instructions = new ArrayList<>(other.instructions.size());
       for (Inst inst : other.instructions) {
         this.instructions.add(new Inst(inst));
       }
     } else {
-      this.instructions.addAll(other.instructions);
+      this.instructions = new ArrayList<>(other.instructions);
     }
     this.didFlatten = other.didFlatten;
     this.start = other.start;
@@ -135,12 +149,18 @@ final class Prog {
   }
 
   /**
-   * Freezes the instruction list into a flat array for fast indexed access. Must be called after
-   * all instructions have been allocated and initialized (typically at the end of compilation).
-   * After freezing, {@link #inst(int)} reads directly from the array, avoiding ArrayList overhead.
+   * Freezes the instruction list into a flat array for fast indexed access and releases the mutable
+   * list. Must be called once after all instructions have been allocated and initialized (typically
+   * at the end of compilation). After freezing, {@link #inst(int)} reads directly from the array,
+   * avoiding ArrayList overhead, and {@link #allocInst()}, {@link #mutableInst(int)}, {@link
+   * #flatten()} (unless already flattened), and {@link #freeze()} must not be called afterward.
    */
   public void freeze() {
+    if (instArray != null) {
+      throw new IllegalStateException("program already frozen");
+    }
     instArray = instructions.toArray(new Inst[0]);
+    instructions = null;
     hasGraphemeSemantics = computeHasGraphemeSemantics();
     hasGraphemeClusterInstruction = computeHasGraphemeClusterInstruction();
     hasWordBoundary = computeHasWordBoundary();
@@ -791,6 +811,10 @@ final class Prog {
     return scalarTailMemoSupported && numLoopRegs == 0;
   }
 
+  /**
+   * Flattens epsilon structure in place, or does nothing if already flattened. Must be called
+   * before {@link #freeze()} when unflattened.
+   */
   public void flatten() {
     if (didFlatten) {
       return;
