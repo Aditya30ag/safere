@@ -148,6 +148,48 @@ class PatternTest {
           .isInstanceOf(PatternSyntaxException.class);
     }
 
+    static Stream<Arguments> unsupportedConstructErrors() {
+      return Stream.of(
+          Arguments.of("(?=a)", 0, "lookahead is not supported", 0),
+          Arguments.of("x(?!a)", 0, "lookahead is not supported", 1),
+          Arguments.of("(?<=a)b", 0, "lookbehind is not supported", 0),
+          Arguments.of("b(?<!a)", 0, "lookbehind is not supported", 1),
+          Arguments.of("(?>a+)b", 0, "atomic groups are not supported", 0),
+          Arguments.of("(?i)(?:x|(?=a))", 0, "lookahead is not supported", 9),
+          Arguments.of("(?x) a (?= b)", 0, "lookahead is not supported", 7),
+          Arguments.of("a (?<! b)", Pattern.COMMENTS, "lookbehind is not supported", 2),
+          Arguments.of("(?x)(?< =a)", 0, "lookbehind is not supported", 4),
+          Arguments.of("(?<name>a)\\k<name>", 0, "named backreferences are not supported", 10),
+          Arguments.of("\\k<name>", 0, "named backreferences are not supported", 0),
+          Arguments.of(
+              "(?<n>a)\\k <n>", Pattern.COMMENTS, "named backreferences are not supported", 7),
+          Arguments.of("(a)\\1", 0, "backreferences are not supported", 3),
+          // Not references in java.util.regex either, so the escape itself is invalid.
+          Arguments.of("(?<n>a)[\\k<n>]", 0, "invalid escape sequence", 8),
+          Arguments.of("(a)[\\1]", 0, "invalid escape sequence", 4),
+          Arguments.of("\\k", 0, "invalid escape sequence", 0),
+          Arguments.of("\\kn", 0, "invalid escape sequence", 0),
+          Arguments.of("(?<n>a)\\k <n>", 0, "invalid escape sequence", 7),
+          Arguments.of("(?P<=a)", 0, "invalid Perl operator", 0),
+          Arguments.of("(?z)", 0, "invalid Perl operator", 0));
+    }
+
+    @ParameterizedTest(name = "{0} flags={1} -> {2}")
+    @MethodSource("unsupportedConstructErrors")
+    @DisplayName("Rejections name the unsupported construct")
+    @DisabledForCrosscheck("Checks SafeRE's own messages, which the crosscheck facade wraps")
+    void rejectionsNameTheUnsupportedConstruct(
+        String regex, int flags, String description, int index) {
+      assertThatThrownBy(() -> Pattern.compile(regex, flags))
+          .isInstanceOfSatisfying(
+              PatternSyntaxException.class,
+              error -> {
+                assertThat(error.getDescription()).isEqualTo(description);
+                assertThat(error.getIndex()).isEqualTo(index);
+                assertThat(error.getPattern()).isEqualTo(regex);
+              });
+    }
+
     @Test
     void possessivePlusRejected() {
       assertThatThrownBy(() -> Pattern.compile("a++")).isInstanceOf(PatternSyntaxException.class);
